@@ -35,7 +35,7 @@ h1{font-size:20px;margin:0}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 .topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
 .datepick{display:flex;align-items:center;gap:8px}
-input[type=date],input[type=number],input[type=text],select,textarea{
+input[type=date],input[type=number],input[type=text],input[type=password],select,textarea{
   font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%}
 input:focus,select:focus,textarea:focus{outline:2px solid var(--accent);outline-offset:0;border-color:var(--accent)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:14px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
@@ -436,6 +436,21 @@ textarea{min-height:90px;resize:vertical;font-family:ui-monospace,Menlo,monospac
       <button class="btn primary" id="saveGoals" style="margin-top:14px;width:100%">Save goals</button>
     </div>
 
+    <div class="card" id="ghCard">
+      <b>GitHub sync</b>
+      <div class="note" style="margin:8px 0 12px">Keeps your data in a private GitHub repo so this device and your phone share one copy. Use a fine-grained token with <b>Contents: Read and write</b> on the data repo. The token is stored only in this browser.</div>
+      <label class="fld">Data repo</label>
+      <input type="text" id="ghRepo" placeholder="owner/repo" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <label class="fld" style="margin-top:10px">Access token</label>
+      <input type="password" id="ghToken" placeholder="github_pat_…" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="row" style="margin-top:12px">
+        <button class="btn sm primary" id="ghConnect">Connect</button>
+        <button class="btn sm" id="ghSyncNow">Sync now</button>
+        <button class="btn sm ghost" id="ghDisconnect">Disconnect</button>
+      </div>
+      <div class="note" id="ghStatus" style="margin-top:8px"></div>
+    </div>
+
     <div class="card">
       <b>Backup &amp; sync</b>
       <div class="note" style="margin:8px 0 12px">This tracker saves automatically in <b>this browser on this computer</b>. To keep a safe copy or move data to another device, use <b>Download backup</b> (a .json file you can store in Google Drive) and <b>Restore from file</b> to load it back. <b>Copy/Paste data</b> do the same through the clipboard; Paste also accepts a food snippet from chat.</div>
@@ -522,7 +537,7 @@ function load(){
   return JSON.parse(JSON.stringify(DEFAULT));
 }
 function saveLocal(){ try{ localStorage.setItem(KEY, JSON.stringify(DB)); }catch(e){} }
-function save(){ DB.updatedAt=Date.now(); saveLocal(); setSaved(); autoFileWrite(); }
+function save(){ DB.updatedAt=Date.now(); saveLocal(); setSaved(); autoFileWrite(); ghMarkDirty(); }
 
 /* ---------- persistence (saved in this browser) ---------- */
 function applyMigration(){ if(!DB._goalver){ const w=(DB.goals&&DB.goals.weight)||null; DB.goals=Object.assign({},DEFAULT.goals,{weight:w}); DB._goalver=2; } }
@@ -531,6 +546,7 @@ function lsWorks(){ try{ localStorage.setItem("_t","1"); const v=localStorage.ge
 let savedT=null;
 function setSaved(){
   const el=document.getElementById("syncChip"); if(!el) return;
+  if(ghOn()) return; // GitHub sync owns the chip when connected
   el.className="syncchip save"; const t=el.querySelector(".t"); if(t) t.textContent="Saving…";
   clearTimeout(savedT);
   savedT=setTimeout(()=>{ el.className="syncchip ok"; const tt=el.querySelector(".t"); if(tt) tt.textContent="Saved in this browser"; }, 300);
@@ -968,7 +984,7 @@ document.getElementById("restoreBtn").onclick=()=>document.getElementById("resto
 document.getElementById("restoreFile").onchange=(e)=>{
   const f=e.target.files&&e.target.files[0]; if(!f) return;
   const rd=new FileReader();
-  rd.onload=()=>{ try{ const d=JSON.parse(rd.result); if(!d.schema) throw 0; DB=normalize(d); saveLocal(); refreshAll(); autoFileWrite(); toast("Restored from file"); }catch(err){ toast("Couldn't read that backup file"); } e.target.value=""; };
+  rd.onload=()=>{ try{ const d=JSON.parse(rd.result); if(!d.schema) throw 0; DB=normalize(d); save(); refreshAll(); toast("Restored from file"); }catch(err){ toast("Couldn't read that backup file"); } e.target.value=""; };
   rd.readAsText(f);
 };
 
@@ -1027,6 +1043,162 @@ if(document.getElementById("linkFile")){
   try{ const h=await idbGet("fileHandle"); if(h){ fileHandle=h; const ok=await ensurePerm(h,false); setAutoStatus(ok?"on":"paused"); } else setAutoStatus("off"); }
   catch(e){ setAutoStatus("off"); }
 })();
+
+/* ---------- GitHub sync (private data repo via the Contents API) ----------
+   Local copy (localStorage) stays the source the UI reads. We remember the sha of the
+   GitHub file we last saw and whether there are local edits not yet pushed ("dirty").
+   - remote unchanged + dirty  -> push
+   - remote changed + clean    -> adopt remote
+   - remote changed + dirty    -> newer updatedAt wins; the loser is kept in mt_gh_backup */
+const GH_KEY="mt_gh", GH_FILE="macro-tracker-data.json", GH_DEFAULT_REPO="shiverrin/macro-tracker-data";
+var gh=ghLoad(); let ghBusy=false, ghAgain=false, ghRetries=0, ghPushT=null;
+function ghLoad(){ try{ return JSON.parse(localStorage.getItem(GH_KEY))||{}; }catch(e){ return {}; } }
+function ghStore(){ try{ localStorage.setItem(GH_KEY, JSON.stringify(gh)); }catch(e){} }
+function ghOn(){ return !!(gh && gh.token && gh.repo); }
+function ghUrl(){ return "https://api.github.com/repos/"+gh.repo.split("/").map(encodeURIComponent).join("/")+"/contents/"+GH_FILE; }
+function ghHeaders(){ return {"Authorization":"Bearer "+gh.token,"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"}; }
+function b64encode(str){ const b=new TextEncoder().encode(str); let s=""; for(let i=0;i<b.length;i+=0x8000) s+=String.fromCharCode.apply(null,b.subarray(i,i+0x8000)); return btoa(s); }
+function b64decode(b64){ const s=atob(String(b64).replace(/\s/g,"")); const b=new Uint8Array(s.length); for(let i=0;i<s.length;i++) b[i]=s.charCodeAt(i); return new TextDecoder().decode(b); }
+function ghErr(res){ const e=new Error("GitHub HTTP "+res.status); e.status=res.status; return e; }
+function ghDevice(){ const ua=navigator.userAgent; return /iPhone|iPad/.test(ua)?"iPhone":/Android/.test(ua)?"Android":/Mac/.test(ua)?"Mac":"browser"; }
+async function ghGet(){
+  const res=await fetch(ghUrl(),{headers:ghHeaders(),cache:"no-store"});
+  if(res.status===404){ const e=ghErr(res); e.missing=true; throw e; }
+  if(!res.ok) throw ghErr(res);
+  const j=await res.json();
+  let content=j.content;
+  if(!content && j.git_url){ // files over 1 MB come back without inline content
+    const b=await fetch(j.git_url,{headers:ghHeaders(),cache:"no-store"}); if(!b.ok) throw ghErr(b);
+    content=(await b.json()).content;
+  }
+  return {sha:j.sha, data:JSON.parse(b64decode(content))};
+}
+async function ghRepoExists(){
+  const res=await fetch("https://api.github.com/repos/"+gh.repo.split("/").map(encodeURIComponent).join("/"),{headers:ghHeaders(),cache:"no-store"});
+  if(res.status===404) return false;
+  if(!res.ok) throw ghErr(res);
+  return true;
+}
+async function ghPut(sha){
+  const body={message:"Update from "+ghDevice(), content:b64encode(JSON.stringify(DB,null,2))};
+  if(sha) body.sha=sha;
+  const res=await fetch(ghUrl(),{method:"PUT",headers:Object.assign({"Content-Type":"application/json"},ghHeaders()),body:JSON.stringify(body)});
+  if(!res.ok) throw ghErr(res);
+  return (await res.json()).content.sha;
+}
+function ghBackup(which,data){ try{ localStorage.setItem("mt_gh_backup",JSON.stringify({at:Date.now(),which:which,data:data})); }catch(e){} }
+function ghAdopt(remote){
+  DB=normalize(remote.data); applyMigration(); saveLocal();
+  refreshAll(); renderMeals(); if(typeof renderJournal==="function") renderJournal();
+  gh.sha=remote.sha; gh.dirty=false;
+}
+async function ghSync(){
+  if(!ghOn()) return;
+  if(ghBusy){ ghAgain=true; return; }
+  if(!navigator.onLine){ ghSetState("offline"); return; }
+  clearTimeout(ghPushT);
+  ghBusy=true; ghSetState("sync");
+  try{
+    let remote=null;
+    try{ remote=await ghGet(); }catch(e){ if(!e.missing) throw e; if(!(await ghRepoExists())) throw e; }
+    const ver=DB.updatedAt;
+    if(!remote){                                   // repo exists but no file yet: create it
+      gh.sha=await ghPut(null); if(DB.updatedAt===ver) gh.dirty=false;
+    } else if(remote.sha!==gh.sha){                // someone else (or a hand edit) changed GitHub
+      if(gh.dirty && (DB.updatedAt||0)>(remote.data.updatedAt||0)){
+        ghBackup("github",remote.data);
+        gh.sha=await ghPut(remote.sha); if(DB.updatedAt===ver) gh.dirty=false;
+        toast("Both copies changed — kept this device's newer version");
+      } else if(DB.updatedAt===ver){               // don't clobber an edit made while we were fetching
+        if(gh.dirty){ ghBackup("device",DB); toast("Both copies changed — kept GitHub's newer version"); }
+        ghAdopt(remote);
+      } else ghAgain=true;
+    } else if(gh.dirty){
+      gh.sha=await ghPut(gh.sha); if(DB.updatedAt===ver) gh.dirty=false;
+    }
+    gh.last=Date.now(); ghRetries=0; ghStore();
+    ghSetState(gh.dirty?"pending":"ok");
+  }catch(e){
+    ghStore();
+    if((e.status===409||e.status===422) && ghRetries<2){ ghRetries++; ghAgain=true; }   // sha moved under us: refetch
+    else ghSetState(e.status===401?"auth":(e.status===403||e.status===404)?"access":navigator.onLine?"error":"offline");
+  }finally{
+    ghBusy=false;
+    if(ghAgain){ ghAgain=false; ghSync(); }
+  }
+}
+function ghMarkDirty(){
+  if(!ghOn()) return;
+  gh.dirty=true; ghStore(); ghSetState("pending");
+  clearTimeout(ghPushT); ghPushT=setTimeout(ghSync,1500);
+}
+let ghState="off";
+function ghSetState(s){
+  ghState=s;
+  const chip={ok:["ok","Synced with GitHub"],sync:["sync","Syncing…"],pending:["save","Saving…"],offline:["save","Offline — will sync later"],
+              auth:["err","GitHub token rejected"],access:["err","Can't reach data repo"],error:["err","Sync error — tap to retry"]}[s];
+  const el=document.getElementById("syncChip");
+  if(el && chip){ el.className="syncchip "+chip[0]; const t=el.querySelector(".t"); if(t) t.textContent=chip[1]; el.title="Tap to sync with GitHub now"; }
+  ghRenderStatus();
+}
+function ghRenderStatus(){
+  const st=document.getElementById("ghStatus"); if(!st) return;
+  const on=ghOn(), repo=gh.repo||"";
+  const repoIn=document.getElementById("ghRepo");
+  if(document.activeElement!==repoIn) repoIn.value=repo||GH_DEFAULT_REPO;
+  document.getElementById("ghToken").placeholder=on?"•••••••• saved — paste a new one to replace":"github_pat_…";
+  document.getElementById("ghConnect").textContent=on?"Update":"Connect";
+  document.getElementById("ghSyncNow").style.display=on?"":"none";
+  document.getElementById("ghDisconnect").style.display=on?"":"none";
+  const when=gh.last?new Date(gh.last).toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"never";
+  const msg=!on?"Not connected — data is only in this browser."
+    :{ok:"✓ Connected to "+repo+" · last synced "+when+".", sync:"Syncing with "+repo+"…", pending:"Changes waiting to upload to "+repo+".",
+      offline:"Offline — changes are saved here and will upload when you're back online.",
+      auth:"GitHub rejected the token (expired or mistyped). Paste a new token and press Update.",
+      access:"This token can't access "+repo+". Check the repo name, and that the token has Contents: Read and write on it.",
+      error:"Couldn't reach GitHub. Your data is safe in this browser — try Sync now."}[ghState]||"Connected to "+repo+".";
+  st.textContent=msg;
+}
+document.getElementById("ghConnect").onclick=async()=>{
+  const repo=document.getElementById("ghRepo").value.trim().replace(/^https?:\/\/github\.com\//,"").replace(/\.git$|\/$/g,"");
+  const tokenIn=document.getElementById("ghToken").value.trim();
+  if(!/^[\w.-]+\/[\w.-]+$/.test(repo)){ toast("Repo should look like owner/repo"); return; }
+  const token=tokenIn||gh.token;
+  if(!token){ toast("Paste your access token first"); return; }
+  const prev=gh;
+  gh={repo:repo, token:token, sha:null, dirty:false};
+  ghSetState("sync");
+  let remote=null;
+  try{ remote=await ghGet(); }
+  catch(e){
+    if(!(e.missing && await ghRepoExists().catch(()=>false))){
+      const s=e.status===401?"auth":(e.status===403||e.status===404)?"access":"error";
+      gh=prev; ghSetState(ghOn()?"error":"off");
+      document.getElementById("ghStatus").textContent={auth:"GitHub rejected that token — check you copied all of it.",access:"That token can't access "+repo+". Check the repo name and the token's Contents: Read and write permission.",error:"Couldn't reach GitHub — check your connection and try again."}[s];
+      return;
+    }
+  }
+  document.getElementById("ghToken").value="";
+  if(!remote) gh.dirty=true;                       // no file yet: upload this browser's data
+  else {
+    const hasLocal=(DB.log&&DB.log.length)||(DB.weight&&DB.weight.length);
+    if(hasLocal && (DB.updatedAt||0)>(remote.data.updatedAt||0))
+      gh.dirty=confirm("This browser has newer data than GitHub.\n\nOK = upload this browser's data to GitHub\nCancel = replace this browser's data with GitHub's");
+  }
+  ghStore(); await ghSync();
+  if(ghState==="ok") toast("Connected to GitHub");
+};
+document.getElementById("ghSyncNow").onclick=()=>ghSync();
+document.getElementById("ghDisconnect").onclick=()=>{
+  if(!confirm("Stop syncing with GitHub on this device? Your data stays in this browser, and the token is removed.")) return;
+  gh={repo:gh.repo}; ghStore(); setStored(); ghRenderStatus(); toast("Disconnected");
+};
+document.addEventListener("visibilitychange",()=>{
+  if(!ghOn()) return;
+  if(document.visibilityState==="visible") ghSync();
+  else if(gh.dirty) ghSync();                       // flush pending edits when the app is backgrounded
+});
+window.addEventListener("online",()=>{ if(ghOn()) ghSync(); });
 
 /* ---------- charts ---------- */
 let wChart,cChart;
@@ -1436,8 +1608,9 @@ document.addEventListener("click",(e)=>{ if(!e.target.closest(".metric") && !e.t
 
 applyMigration();
 fillGoals(); render(); renderFoods(); renderMeals(); renderHabits();
-const _sc=document.getElementById("syncChip"); if(_sc) _sc.onclick=setStored;
+const _sc=document.getElementById("syncChip"); if(_sc) _sc.onclick=()=>{ if(ghOn()) ghSync(); else setStored(); };
 saveLocal(); setStored();
+if(ghOn()){ ghSetState(gh.dirty?"pending":"ok"); ghSync(); } else ghRenderStatus();
 </script>
 <script>
 if("serviceWorker" in navigator && location.protocol.startsWith("http")){

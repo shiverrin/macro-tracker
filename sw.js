@@ -1,5 +1,5 @@
 // Offline cache for the Macro Tracker shell. Bump CACHE when shipping changes so phones refresh.
-const CACHE = "macro-tracker-v1";
+const CACHE = "macro-tracker-v2";
 const SHELL = [
   "./",
   "./index.html",

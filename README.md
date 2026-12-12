@@ -7,8 +7,8 @@ desktop artifact; moved here to be developed as a standalone project.
 
 - `index.html` — current working source (from the Jun 30, 2026 "Nutrition tracking UI design"
   session; includes the Today-tab macro-bar hover breakdown).
-- `data/macro-tracker-data.json` — snapshot of the Drive-synced data (schema `macro-tracker-v1`,
-  logs Jun 27 – Jul 1, 2026). The live copy is still in Google Drive / `~/Documents`.
+- `data/` (gitignored) — old local snapshot. The live data now lives in the private repo
+  [`shiverrin/macro-tracker-data`](https://github.com/shiverrin/macro-tracker-data).
 - `archive/` — the registered artifact (v12, Jun 26) plus its 12 prior versions.
 
 ## Features
@@ -17,9 +17,14 @@ desktop artifact; moved here to be developed as a standalone project.
 - Tracks calories, carbs, fat, protein, fiber, sugar against daily goals
 - Weight log with trend charts
 - Habits tab with streaks and any-day check-off
-- Google Drive sync of `macro-tracker-data.json`, local cache, copy/paste backup
+- GitHub sync: reads/writes `macro-tracker-data.json` in a private repo via the Contents API,
+  so desktop and phone share one copy (Settings → GitHub sync; needs a fine-grained token with
+  Contents: Read and write on the data repo). localStorage stays the offline cache.
+- File download/restore and copy/paste backup
 
 ## Status / next up
 
-- Last request (Jun 30): make the macro-bar hover taller so all elements fit — verify this landed.
-- Originals are untouched in `~/Claude/Artifacts/macro-tracker`.
+- Live at https://shiverrin.github.io/macro-tracker/ (GitHub Pages from `main`).
+- Bump `CACHE` in `sw.js` whenever shipping changes so installed apps refresh.
+- Possible later: per-entry merge when two devices edit while out of sync (today the newer
+  `updatedAt` wins and the other copy is kept in `localStorage["mt_gh_backup"]`).
