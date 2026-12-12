@@ -139,6 +139,15 @@ textarea{min-height:90px;resize:vertical;font-family:ui-monospace,Menlo,monospac
 .stepbtn:active{transform:translateY(1px)}
 .fracbtn{height:30px;padding:0 7px;border-radius:8px;border:1px solid #d6e0ff;background:#eef2ff;color:#1d4ed8;font-weight:700;font-size:12px;cursor:pointer;white-space:nowrap}
 .fracbtn:active{transform:translateY(1px)}
+.qtycol{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:0 0 auto}
+.grow{display:flex;align-items:center;gap:6px}
+.gwrap{display:inline-flex;align-items:center;height:30px;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:0 7px 0 0;cursor:text}
+.gwrap:focus-within{outline:2px solid var(--accent);border-color:var(--accent)}
+.flib input.gin{width:52px;height:28px;border:0;outline:0;background:transparent;padding:0 2px 0 6px;text-align:right;font-weight:800;font-size:14px;border-radius:8px}
+.gin::-webkit-outer-spin-button,.gin::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.gin{-moz-appearance:textfield}
+.gu{font-size:12px;font-weight:700;color:var(--muted)}
+.gunit{display:inline-block;width:2.1em;text-align:left}   /* same box width for "g" and "mL" */
 .hcard{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:15px 16px;margin-bottom:11px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
 .hrow{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .hnamewrap{min-width:0}
@@ -323,7 +332,7 @@ textarea{min-height:90px;resize:vertical;font-family:ui-monospace,Menlo,monospac
           <b>My foods</b>
           <button class="btn sm primary" id="f_toggleForm">+ New food</button>
         </div>
-        <div class="note" style="margin-top:6px">Save foods you eat often, then tick them off on any day. Use <b>−</b>/<b>+</b> for whole servings and <b>+¼</b>/<b>+½</b> for partials. Tap a food name to edit or delete it.</div>
+        <div class="note" style="margin-top:6px">Save foods you eat often, then tick them off on any day. Use <b>−</b>/<b>+</b> for whole servings and <b>+¼</b>/<b>+½</b> for partials — or, for foods with a serving weight, type the <b>grams/mL</b> you weighed. Tap a food name to edit or delete it.</div>
         <div id="foodLib" style="margin-top:8px"></div>
       </div>
 
@@ -333,6 +342,8 @@ textarea{min-height:90px;resize:vertical;font-family:ui-monospace,Menlo,monospac
         <input type="text" id="f_name" placeholder="e.g. My protein oats">
         <label class="fld" style="margin-top:10px">Serving note (optional)</label>
         <input type="text" id="f_serv" placeholder="e.g. 1 bowl, 2 eggs, 100 g">
+        <label class="fld" style="margin-top:10px">Serving weight (optional — lets you log by grams/mL)</label>
+        <div class="row"><input type="number" id="f_size" inputmode="decimal" placeholder="e.g. 30"><select id="f_unit" style="max-width:90px"><option value="g">g</option><option value="mL">mL</option></select></div>
         <div class="grid2" style="margin-top:10px">
           <div><label class="fld">Calories</label><input type="number" id="f_cal" inputmode="decimal"></div>
           <div><label class="fld">Protein (g)</label><input type="number" id="f_prot" inputmode="decimal"></div>
@@ -631,6 +642,7 @@ function dayGroups(date){
     let g=groups.get(key);
     if(!g){ g={name:e.name,cal:+e.cal||0,carb:+e.carb||0,fat:+e.fat||0,prot:+e.prot||0,fiber:+e.fiber||0,sugar:+e.sugar||0,qty:0,ids:[]}; groups.set(key,g); }
     g.qty += (Number(e.qty)||1); g.ids.push(e.id);
+    if(e.size>0){ g.amt=(g.amt||0)+e.size*(Number(e.qty)||1); g.unit=e.unit||"g"; } else g.noAmt=true;
   });
   return [...groups.values()];
 }
@@ -706,7 +718,9 @@ function render(){
     groups.forEach(g=>{
       const div=document.createElement("div"); div.className="entry";
       const badge=document.createElement("div"); badge.className="qbadge";
-      badge.innerHTML='<span class="x">×</span>'+fracStr(g.qty);
+      badge.innerHTML = (g.amt>0 && !g.noAmt)
+        ? fmt(g.amt)+'<span class="x" style="margin-left:1px">'+g.unit+'</span>'
+        : '<span class="x">×</span>'+fracStr(g.qty);
       const en=document.createElement("div"); en.className="en";
       en.innerHTML='<div class="nm">'+escapeHtml(g.name)+'</div>'+
         '<div class="chips">'+
@@ -756,6 +770,7 @@ function openFoodForm(food){
   v("f_name",food?food.name:""); v("f_serv",food?food.serving:"");
   v("f_cal",food?food.cal:""); v("f_prot",food?food.prot:""); v("f_carb",food?food.carb:"");
   v("f_fat",food?food.fat:""); v("f_fiber",food?food.fiber:""); v("f_sugar",food?food.sugar:"");
+  const sz=food?foodSize(food):null; v("f_size",sz?sz.amt:""); v("f_unit",sz?sz.unit:"g");
   document.getElementById("f_delete").style.display = food? "block" : "none";
   foodForm.style.display="block";
   foodForm.scrollIntoView({behavior:"smooth",block:"nearest"});
@@ -770,18 +785,30 @@ document.getElementById("f_save").onclick=()=>{
   if(!name){ toast("Enter a food name"); return; }
   const num=id=>Number(document.getElementById(id).value)||0;
   const data={name,serving:document.getElementById("f_serv").value.trim(),
-    cal:num("f_cal"),carb:num("f_carb"),fat:num("f_fat"),prot:num("f_prot"),fiber:num("f_fiber"),sugar:num("f_sugar")};
-  if(editingFood){ const f=DB.foods.find(x=>x.id===editingFood); if(f) Object.assign(f,data); toast("Food updated"); }
+    cal:num("f_cal"),carb:num("f_carb"),fat:num("f_fat"),prot:num("f_prot"),fiber:num("f_fiber"),sugar:num("f_sugar"),
+    size:Math.max(0,num("f_size")), unit:document.getElementById("f_unit").value};
+  if(!(data.size>0)){ delete data.size; delete data.unit; }   // blank -> fall back to the serving note
+  if(editingFood){ const f=DB.foods.find(x=>x.id===editingFood); if(f){ delete f.size; delete f.unit; Object.assign(f,data); } toast("Food updated"); }
   else { DB.foods.push(Object.assign({id:uid()},data)); toast("Food saved"); }
   save(); editingFood=null; foodForm.style.display="none"; renderFoods(); render();
 };
+/* Serving weight: explicit food.size/unit, else read from the serving note ("3 Tbsp, 30g", "1 cup, 240 mL").
+   size===0 means the user cleared it on purpose. */
+function foodSize(f){
+  if(!f) return null;
+  if(f.size!=null) return f.size>0 ? {amt:Number(f.size), unit:f.unit==="mL"?"mL":"g"} : null;
+  const m=String(f.serving||"").match(/(\d+(?:\.\d+)?)\s*(g|ml)\b/i);
+  return m && Number(m[1])>0 ? {amt:Number(m[1]), unit:m[2].toLowerCase()==="ml"?"mL":"g"} : null;
+}
 function foodQty(fid){ const e=DB.log.find(x=>x.date===curDate && x.foodId===fid); return e?(Number(e.qty)||0):0; }
 function setFoodQty(f,q){
-  q=Math.round(q*100)/100; if(q<0) q=0;
+  q=Math.round(q*10000)/10000; if(q<0) q=0;   // 4 decimals so gram amounts round-trip (e.g. 37 g of a 30 g serving)
   let e=DB.log.find(x=>x.date===curDate && x.foodId===f.id);
   if(q<=0){ if(e) DB.log=DB.log.filter(x=>x!==e); }
   else {
-    const base={name:f.name+(f.serving?" ("+f.serving+")":""),cal:f.cal,carb:f.carb,fat:f.fat,prot:f.prot,fiber:f.fiber,sugar:f.sugar};
+    const sz=foodSize(f);
+    const base={name:f.name+(f.serving?" ("+f.serving+")":""),cal:f.cal,carb:f.carb,fat:f.fat,prot:f.prot,fiber:f.fiber,sugar:f.sugar,
+      size:sz?sz.amt:undefined, unit:sz?sz.unit:undefined};
     if(e){ e.qty=q; Object.assign(e,base); }
     else { DB.log.push(Object.assign({id:uid(),date:curDate,foodId:f.id,qty:q},base)); }
   }
@@ -807,7 +834,22 @@ function renderFoods(){
     ctl.appendChild(mk("stepbtn","+",()=>addFoodQty(f,1)));
     ctl.appendChild(mk("fracbtn","+¼",()=>addFoodQty(f,0.25)));
     ctl.appendChild(mk("fracbtn","+½",()=>addFoodQty(f,0.5)));
-    row.appendChild(cb); row.appendChild(info); row.appendChild(ctl);
+    let right=ctl;
+    const sz=foodSize(f);
+    if(sz){ // also allow typing the total grams/mL weighed; stays in step with the serving buttons
+      right=document.createElement("div"); right.className="qtycol"; right.appendChild(ctl);
+      const w=document.createElement("label"); w.className="gwrap";
+      const gi=document.createElement("input"); gi.type="number"; gi.className="gin"; gi.min="0"; gi.step="any"; gi.setAttribute("inputmode","decimal");
+      gi.placeholder="0"; gi.value=q>0?String(Math.round(q*sz.amt*10)/10):""; gi.title="Total "+sz.unit+" eaten (1 serving = "+sz.amt+" "+sz.unit+")";
+      gi.onchange=()=>{ const v=Number(gi.value); setFoodQty(f, v>0 ? v/sz.amt : 0); };
+      gi.onkeydown=(e)=>{ if(e.key==="Enter") gi.blur(); };
+      const pre=document.createElement("span"); pre.className="gu"; pre.textContent="or";
+      const u=document.createElement("span"); u.className="gu gunit"; u.textContent=sz.unit;
+      w.appendChild(gi); w.appendChild(u);
+      const gl=document.createElement("div"); gl.className="grow"; gl.appendChild(pre); gl.appendChild(w);
+      right.appendChild(gl);
+    }
+    row.appendChild(cb); row.appendChild(info); row.appendChild(right);
     box.appendChild(row);
   });
 }

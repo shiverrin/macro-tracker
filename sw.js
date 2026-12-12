@@ -1,5 +1,5 @@
 // Offline cache for the Macro Tracker shell. Bump CACHE when shipping changes so phones refresh.
-const CACHE = "macro-tracker-v2";
+const CACHE = "macro-tracker-v3";
 const SHELL = [
   "./",
   "./index.html",
@@ -28,7 +28,8 @@ self.addEventListener("fetch", (e) => {
   if (req.method !== "GET" || new URL(req.url).origin !== location.origin) return;
   if (req.mode === "navigate") {
     e.respondWith(
-      fetch(req)
+      // no-cache: always revalidate with the server (GitHub Pages sends max-age=600)
+      fetch(req.url, { cache: "no-cache", credentials: "same-origin" })
         .then((res) => { const copy = res.clone(); caches.open(CACHE).then((c) => c.put("./index.html", copy)); return res; })
         .catch(() => caches.match("./index.html"))
     );
